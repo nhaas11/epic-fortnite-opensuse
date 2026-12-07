@@ -47,6 +47,8 @@ in between; each step can also be run on its own:
 
 ## Credits
 
-Based on a community guide by an openSUSE player who worked these steps out with the official launcher.
+Based on the community guide [Fortnite Tumbleweed guide](https://www.reddit.com/r/openSUSE/comments/1ybe8h5/fortnite_tumbleweed_guide/)
+on r/openSUSE, by the openSUSE player who worked these steps out with the official launcher. This script adds
+checks, the Secure Boot requirement, GPU detection and undo.
 
 License: GPL-3.0-or-later.
