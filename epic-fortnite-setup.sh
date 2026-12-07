@@ -9,14 +9,18 @@
 #   ./epic-fortnite-setup.sh secureboot        Easy Anti-Cheat requires Secure Boot: check it, restart into the
 #                                              firmware settings to turn it on
 #   ./epic-fortnite-setup.sh certs             1. launcher chat: sudo zypper in ca-certificates-steamtricks
-#   ./epic-fortnite-setup.sh launcher [APPIMAGE]  2. start the launcher once with OPENSSL_CONF=/dev/null, so it
-#                                              lets you install Fortnite (only needed for the first install)
+#   ./epic-fortnite-setup.sh launcher [APPIMAGE]  2. start the launcher with OPENSSL_CONF=/dev/null, so it lets
+#                                              you install Fortnite, and add a menu entry that always starts it so
+#                                              (without it the launcher can't update itself)
+#   ./epic-fortnite-setup.sh menu [APPIMAGE]   only the menu entry (OPENSSL_CONF=/dev/null on every start)
 #   ./epic-fortnite-setup.sh eac               3. "easy anti cheat installation failed with 2": SELinux permissive
 #                                              while you start the game once, then enforcing again
 #   ./epic-fortnite-setup.sh params            4. the kernel parameters EAC looks for (systemd-boot), then reboot
 #   ./epic-fortnite-setup.sh controller        5. controllers: set aside libxkbcommon.so.0 in Epic's GE-Proton
+#                                              (Epic's packaging of GE-Proton, not specific to Tumbleweed)
 #   ./epic-fortnite-setup.sh undo-params       remove the kernel parameters again (then reboot)
 #   ./epic-fortnite-setup.sh undo-controller   put libxkbcommon.so.0 back
+#   ./epic-fortnite-setup.sh undo-menu         remove the menu entry this script added
 #
 # Not affiliated with Epic Games. Use at your own risk; read each step's warning.
 
@@ -25,6 +29,8 @@ set -euo pipefail
 PARAMS_FILE=/etc/kernel/cmdline.d/90-epic-eac.conf
 RUNTIME_DIR="$HOME/.local/share/com.epicgames.eglv2/compat/runtime"
 LIB_REL="files/lib/x86_64-linux-gnu/libxkbcommon.so.0"
+APPS_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
+DESKTOP_FILE="$APPS_DIR/epic-games-launcher-openssl.desktop"
 
 bold() { printf '\033[1m%s\033[0m\n' "$*"; }
 info() { printf '  %s\n' "$*"; }
@@ -148,12 +154,27 @@ do_libs() {  # install what the AppImage needs ("error while loading shared libr
 find_appimage() {  # the launcher AppImage: the argument, or the usual places
     local f
     if [ -n "${1:-}" ]; then [ -f "$1" ] && { echo "$1"; return; }; die "No AppImage at $1"; fi
-    for f in "$HOME"/Applications/EpicGamesLauncher*.AppImage "$HOME"/Downloads/EpicGamesLauncher*.AppImage \
-             "$HOME"/EpicGamesLauncher*.AppImage "$PWD"/EpicGamesLauncher*.AppImage; do
+    for f in "$HOME"/Applications/EpicGamesLauncher*.AppImage "$HOME"/.local/opt/*/EpicGamesLauncher*.AppImage \
+             "$HOME"/Downloads/EpicGamesLauncher*.AppImage "$HOME"/EpicGamesLauncher*.AppImage \
+             "$PWD"/EpicGamesLauncher*.AppImage; do
         [ -f "$f" ] && { echo "$f"; return; }
     done
     return 1
 }
+
+# The launcher needs OPENSSL_CONF=/dev/null on every start, not only the first: without it, it can't update itself.
+start_launcher() { chmod +x "$1"; OPENSSL_CONF=/dev/null "$1" || true; }
+
+# other menu entries that start the launcher AppImage without OPENSSL_CONF (one file per line)
+plain_menu_entries() {
+    local f
+    for f in "$APPS_DIR"/*.desktop; do
+        [ -f "$f" ] && [ "$f" != "$DESKTOP_FILE" ] || continue
+        grep -q '^Exec=.*EpicGamesLauncher[^/]*\.AppImage' "$f" && ! grep -q '^Exec=.*OPENSSL_CONF=' "$f" && echo "$f"
+    done
+    return 0
+}
+menu_ok() { [ -f "$DESKTOP_FILE" ] && [ -z "$(plain_menu_entries)" ]; }
 
 # ------------------------------------------------------------------ steps
 
@@ -170,6 +191,8 @@ do_status() {
     done < <(gpus)
     rpm -q ca-certificates-steamtricks >/dev/null 2>&1 && ok "1. ca-certificates-steamtricks installed" || info "1. ca-certificates-steamtricks not installed"
     find_appimage "" >/dev/null && ok "2. launcher AppImage found: $(find_appimage "")" || info "2. no launcher AppImage found (pass its path)"
+    if [ -f "$DESKTOP_FILE" ]; then ok "   menu entry starts it with OPENSSL_CONF=/dev/null"; else info "   no menu entry that starts it with OPENSSL_CONF=/dev/null (run: $0 menu)"; fi
+    local e; while IFS= read -r e; do [ -n "$e" ] && warn "   $e starts it without OPENSSL_CONF (run: $0 menu)"; done < <(plain_menu_entries)
     local miss; miss=$(missing_packages | tr '\n' ' ')
     [ -z "${miss// /}" ] && ok "   the libraries it needs are installed (libatomic1, libfuse2)" || warn "   missing packages it needs: ${miss% } (the launcher step installs them)"
     if has_selinux; then info "3. SELinux is $(selinux_mode) (permissive only while EAC installs)"; else ok "3. no SELinux here: step 3 isn't needed"; fi
@@ -204,11 +227,47 @@ do_launcher() {
     info "AppImage: $app"
     do_libs || return 0
     info "It starts with OPENSSL_CONF=/dev/null. Install Fortnite in it, then close the launcher to continue."
-    info "(Only needed for the first install; afterwards start the launcher normally.)"
-    confirm "Start it now?" || { info "skipped"; return; }
+    if confirm "Start it now?"; then start_launcher "$app"; ok "launcher closed"; else info "skipped"; fi
+    echo
+    do_menu "$app"
+}
+
+do_menu() {  # a menu entry that always starts the launcher with OPENSSL_CONF=/dev/null
+    bold "Menu entry: start the launcher with OPENSSL_CONF=/dev/null every time"
+    local app
+    app=$(find_appimage "${1:-}") || die "Couldn't find EpicGamesLauncher*.AppImage: pass its path"
+    info "The launcher needs it on every start, not only the first: without it, it can't update itself."
     chmod +x "$app"
-    OPENSSL_CONF=/dev/null "$app" || true
-    ok "launcher closed"
+    local exec_path; exec_path=$(printf '%s' "$app" | sed 's/[\\"`$]/\\&/g')
+    local want="Exec=env OPENSSL_CONF=/dev/null \"$exec_path\""
+    if [ -f "$DESKTOP_FILE" ] && grep -qxF -- "$want" "$DESKTOP_FILE"; then ok "already there: $DESKTOP_FILE"
+    else
+        info "Adds $DESKTOP_FILE (\"Epic Games Launcher\" in the Games menu) for $app"
+        if confirm "Add it?"; then
+            mkdir -p "$APPS_DIR"
+            printf '%s\n' "[Desktop Entry]" "Type=Application" "Name=Epic Games Launcher" \
+                "Comment=Epic Games Launcher, started with OPENSSL_CONF=/dev/null" "$want" \
+                "Icon=applications-games" "Terminal=false" "Categories=Game;" "StartupNotify=true" > "$DESKTOP_FILE"
+            ok "added; start the launcher from the menu from now on"
+        else info "skipped"; fi
+    fi
+    local e entries
+    mapfile -t entries < <(plain_menu_entries)     # a list first: confirm reads the answer from the terminal
+    for e in "${entries[@]}"; do
+        warn "$e also starts the launcher, without OPENSSL_CONF:"; grep '^Exec=' "$e" | sed 's/^/    /'
+        if confirm "Change it to start with OPENSSL_CONF=/dev/null (a copy is kept as $e.bak)?"; then
+            cp -- "$e" "$e.bak"
+            sed -i '/^Exec=/{/OPENSSL_CONF=/!s/^Exec=/Exec=env OPENSSL_CONF=\/dev\/null /}' "$e"
+            ok "changed: $(grep '^Exec=' "$e")"
+        fi
+    done
+    command -v update-desktop-database >/dev/null && update-desktop-database "$APPS_DIR" 2>/dev/null || true
+}
+
+do_undo_menu() {
+    bold "Remove the menu entry this script added"
+    if [ -f "$DESKTOP_FILE" ]; then mv -- "$DESKTOP_FILE" "$DESKTOP_FILE.removed"; ok "moved aside to $DESKTOP_FILE.removed"
+    else info "nothing to remove"; fi
 }
 
 do_eac() {
@@ -306,6 +365,7 @@ all_green() {  # every check of status is a green check mark (prints what isn't,
     done < <(gpus)
     rpm -q ca-certificates-steamtricks >/dev/null 2>&1 || echo "ca-certificates-steamtricks isn't installed (step 1)"
     find_appimage "" >/dev/null || echo "no launcher AppImage found"
+    menu_ok || echo "no menu entry that starts the launcher with OPENSSL_CONF=/dev/null (menu)"
     [ -z "$(missing_packages)" ] || echo "libraries the launcher needs are missing (libs)"
     [ "$(secure_boot)" = on ] || echo "Secure Boot is off: Easy Anti-Cheat requires it (secureboot)"
     for p in $(wanted_params); do grep -qw -- "$p" /proc/cmdline || { echo "the running kernel lacks $p (step 4, then reboot)"; break; }; done
@@ -322,9 +382,8 @@ offer_launcher() {  # everything is set up: start the launcher to install or pla
     ok "Everything is set up: all checks are green."
     local app; app=$(find_appimage "") || return 0
     confirm "Start the Epic Games Launcher now, to install or play Fortnite?" || return 0
-    chmod +x "$app"
-    info "Starting $app (close it when you're done)."
-    "$app" || true
+    info "Starting $app with OPENSSL_CONF=/dev/null (close it when you're done)."
+    start_launcher "$app"
 }
 
 do_controller() {
@@ -373,11 +432,13 @@ case "${1:-}" in
     secureboot) do_secureboot ;;
     certs) do_certs ;;
     launcher) do_launcher "${2:-}" ;;
+    menu) do_menu "${2:-}" ;;
     eac) do_eac ;;
     params) do_params ;;
     controller) do_controller ;;
     undo-params) do_undo_params ;;
     undo-controller) do_undo_controller ;;
+    undo-menu) do_undo_menu ;;
     all) do_all "${2:-}" ;;
-    *) sed -n '2,23p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+    *) sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac
