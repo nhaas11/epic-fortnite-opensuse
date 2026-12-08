@@ -31,10 +31,10 @@ in between; each step can also be run on its own:
 | `certs` | Installs `ca-certificates-steamtricks`, so the launcher's chat works. |
 | `launcher` | Starts the launcher with `OPENSSL_CONF=/dev/null`, so it lets you install Fortnite, then runs `menu`. |
 | `menu` | Adds an "Epic Games Launcher" menu entry that starts it with `OPENSSL_CONF=/dev/null` **every time**: without it, parts of the launcher don't work, among them updating itself. Offers to fix other menu entries that start the AppImage without it. |
-| `eac` | "Easy anti cheat installation failed with 2": sets SELinux to permissive while you start the game once, then back to enforcing (also on Ctrl+C). Skipped when there is no SELinux. |
+| `eac` | "Easy anti cheat installation failed with 2": sets SELinux to permissive while you start the game once, then back to enforcing (also on Ctrl+C). Then it turns what SELinux logged as "would have blocked" into a small SELinux module (`epic_eac`, with `audit2allow`), shows you its rules and installs it if you agree, so the game starts with SELinux enforcing from then on. If Easy Anti-Cheat fails again after an update, run it again: it adds what is new. Skipped when there is no SELinux. |
 | `params` | Adds the kernel parameters Easy Anti-Cheat looks for (`lockdown=integrity iommu.passthrough=0 intel_iommu=on` or `amd_iommu=on`, `sysctl.kernel.kexec_load_disabled=1`) in `/etc/kernel/cmdline.d/90-epic-eac.conf`, then reboot. |
 | `controller` | Controllers: sets aside the `libxkbcommon.so.0` that Epic ships in its GE-Proton, so the system's is used. That looks like a packaging problem in Epic's GE-Proton and isn't specific to Tumbleweed. When everything is green, it offers to start the launcher. |
-| `undo-params`, `undo-controller`, `undo-menu` | Undo those. |
+| `undo-params`, `undo-controller`, `undo-menu`, `undo-eac` | Undo those. |
 
 ## Read this first
 
@@ -47,6 +47,9 @@ in between; each step can also be run on its own:
 - Start the launcher from its menu entry (or with `OPENSSL_CONF=/dev/null` in front), not by double-clicking the
   AppImage: otherwise it can't update itself. If it fails to update anyway, download the AppImage again.
 - When Epic updates GE-Proton, run `controller` again.
+- The **SELinux module** allows only what was logged during that one start, for programs that run as you. Read its
+  rules before you install it: rules like `execmem` or `execheap` let programs run code from writable memory, which
+  anti-cheat and Wine/Proton need, but they apply to every program you run.
 
 ## Credits
 
